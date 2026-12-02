@@ -1,0 +1,114 @@
+name: Build HellGPT iOS (.ipa)
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+    inputs:
+      app_name:
+        description: "Tên ứng dụng (Mặc định: HellGPT)"
+        required: true
+        default: "HellGPT"
+        type: string
+      bundle_id:
+        description: "Bundle ID của ứng dụng (Đổi nếu muốn cài song song nhiều bản)"
+        required: true
+        default: "com.hellgpt.arena"
+        type: string
+      app_version:
+        description: "Phiên bản ứng dụng (Version)"
+        required: true
+        default: "1.0.0"
+        type: string
+      target_url:
+        description: "Địa chỉ Web gốc"
+        required: true
+        default: "https://arena.ai"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    name: Build Unsigned iOS .IPA
+    runs-on: macos-latest
+
+    steps:
+      - name: 📥 Tải mã nguồn từ Repository
+        uses: actions/checkout@v4
+
+      - name: 📂 Tự động giải nén (Nếu tải trực tiếp file .zip lên GitHub)
+        run: |
+          if [ ! -f "project.yml" ]; then
+            if [ -f "icon.png" ]; then
+              cp icon.png /tmp/user_custom_icon.png
+            fi
+            ZIP_FILE=$(find . -maxdepth 1 -name "*.zip" | head -n 1)
+            if [ -n "$ZIP_FILE" ]; then
+              echo "📦 Phát hiện file nén $ZIP_FILE, đang tự động giải nén..."
+              unzip -o "$ZIP_FILE"
+            fi
+            if [ -f "/tmp/user_custom_icon.png" ]; then
+              echo "🖼️ Sử dụng file icon.png tuỳ chỉnh ở thư mục gốc"
+              cp /tmp/user_custom_icon.png icon.png
+            fi
+          fi
+
+      - name: 🎨 Áp dụng Tên App, Icon Nền Đen & Giao diện ChatGPT Đỏ - Đen
+        env:
+          CUSTOM_APP_NAME: ${{ github.event.inputs.app_name || 'HellGPT' }}
+          CUSTOM_BUNDLE_ID: ${{ github.event.inputs.bundle_id || 'com.hellgpt.arena' }}
+          CUSTOM_APP_VERSION: ${{ github.event.inputs.app_version || '1.0.0' }}
+          CUSTOM_TARGET_URL: ${{ github.event.inputs.target_url || 'https://arena.ai' }}
+        run: |
+          chmod +x scripts/prepare-build.sh
+          ./scripts/prepare-build.sh
+
+      - name: 🛠️ Khởi tạo Xcode Project bằng XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen generate
+
+      - name: 🔨 Biên dịch ứng dụng iOS (Release - Không cần chứng chỉ Apple)
+        env:
+          CUSTOM_BUNDLE_ID: ${{ github.event.inputs.bundle_id || 'com.hellgpt.arena' }}
+        run: |
+          xcodebuild clean build \
+            -project HellGPT.xcodeproj \
+            -scheme HellGPT \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            PRODUCT_BUNDLE_IDENTIFIER="${CUSTOM_BUNDLE_ID}" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            COMPILER_INDEX_STORE_ENABLE=NO
+
+      - name: 📦 Đóng gói thành file cài đặt .IPA
+        env:
+          CUSTOM_APP_NAME: ${{ github.event.inputs.app_name || 'HellGPT' }}
+        run: |
+          mkdir -p Payload
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -name "*.app" -maxdepth 1 | head -n 1)
+          echo "Found built app at: $APP_PATH"
+          cp -R "$APP_PATH" Payload/
+          codesign --force --deep --sign - Payload/*.app || true
+          SAFE_NAME=$(echo "$CUSTOM_APP_NAME" | tr ' ' '_')
+          zip -r -9 "${SAFE_NAME}-iOS.ipa" Payload
+          if [ "${SAFE_NAME}-iOS.ipa" != "HellGPT-iOS.ipa" ]; then
+            cp "${SAFE_NAME}-iOS.ipa" "HellGPT-iOS.ipa"
+          fi
+          ls -lh *.ipa
+
+      - name: ⬆️ Tải file .IPA lên mục Artifacts (Bấm vào để tải về máy)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ github.event.inputs.app_name || 'HellGPT' }}-iOS-IPA
+          path: "*-iOS.ipa"
+          if-no-files-found: error
+          retention-days: 30
